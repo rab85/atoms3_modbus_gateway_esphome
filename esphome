@@ -1,0 +1,238 @@
+esphome:
+  name: atoms3-modbus-1
+  friendly_name: AtomS3 Marstek Gateway
+
+esp32:
+  board: m5stack-atoms3
+  framework:
+    type: esp-idf
+
+# Logging
+logger:
+  level: INFO
+
+# Home Assistant API
+api:
+
+# OTA updates
+ota:
+  - platform: esphome
+
+# WiFi
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+  # Noodnetwerk bij verbindingsproblemen
+  ap:
+    ssid: "AtomS3-Modbus"
+    password: !secret fallback_password
+
+captive_portal:
+
+# Externe Modbus TCP naar RTU bridge
+external_components:
+  - source:
+      type: git
+      url: https://github.com/rosenrot00/esphome_modbus_bridge
+    components:
+      - modbus_bridge
+
+# RS485 via ATOMIC RS485 Base
+uart:
+  id: rs485_uart
+  tx_pin: GPIO6
+  rx_pin: GPIO5
+  baud_rate: 115200
+  data_bits: 8
+  parity: NONE
+  stop_bits: 1
+  rx_buffer_size: 512
+
+# Statusvariabelen
+globals:
+  - id: modbus_requests
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+
+  - id: last_rs485_response
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+
+  - id: rs485_received
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+# Modbus TCP naar RTU gateway
+modbus_bridge:
+  id: mb_bridge
+  uart_id: rs485_uart
+  tcp_port: 502
+  rtu_response_timeout: 1000
+  tcp_client_timeout: 60000
+  tcp_allowed_clients: 2
+
+  # Tel verzonden RTU-verzoeken
+  on_rtu_send:
+    then:
+      - lambda: |-
+          id(modbus_requests)++;
+
+  # Registreer geldige RTU-antwoorden
+  on_rtu_receive:
+    then:
+      - lambda: |-
+          id(last_rs485_response) = millis();
+          id(rs485_received) = true;
+
+# Status voor Home Assistant
+binary_sensor:
+  - platform: status
+    name: "Gateway Online"
+
+  - platform: template
+    name: "RS485 Actief"
+    lambda: |-
+      return id(rs485_received) &&
+             (uint32_t)(millis() - id(last_rs485_response)) < 10000;
+
+# Modbus-teller en WiFi-signaal
+sensor:
+  - platform: template
+    name: "Modbus Verzoeken"
+    id: modbus_requests_sensor
+    accuracy_decimals: 0
+    state_class: total_increasing
+    update_interval: 5s
+    lambda: |-
+      return id(modbus_requests);
+
+  - platform: wifi_signal
+    name: "WiFi Signaal"
+    update_interval: 60s
+
+# IP-adres
+text_sensor:
+  - platform: wifi_info
+    ip_address:
+      name: "IP Adres"
+
+# Herstartknop
+button:
+  - platform: restart
+    name: "Herstart Gateway"
+
+# SPI voor AtomS3-display
+spi:
+  clk_pin: GPIO17
+  mosi_pin: GPIO21
+
+# Achtergrondverlichting
+output:
+  - platform: gpio
+    pin: GPIO16
+    id: display_backlight
+
+light:
+  - platform: binary
+    output: display_backlight
+    id: lcd_backlight
+    restore_mode: ALWAYS_ON
+    internal: true
+
+# Lettertypen
+font:
+  - file: "gfonts://Roboto"
+    id: font_small
+    size: 13
+
+  - file: "gfonts://Roboto"
+    id: font_large
+    size: 19
+
+# AtomS3-display
+display:
+  - platform: mipi_spi
+    id: atoms3_display
+    model: M5STACK-ATOMS3
+    update_interval: 500ms
+
+    lambda: |-
+      const auto green = Color(0, 220, 80);
+      const auto red = Color(255, 60, 60);
+      const auto white = Color(255, 255, 255);
+      const auto gray = Color(150, 150, 150);
+
+      it.fill(Color(0, 0, 0));
+
+      // Titel
+      it.print(
+        64, 5,
+        id(font_small),
+        white,
+        TextAlign::TOP_CENTER,
+        "MARSTEK GATEWAY"
+      );
+
+      it.line(5, 25, 123, 25, gray);
+
+      // WiFi-status
+      bool wifi_ok = wifi::global_wifi_component->is_connected();
+
+      it.print(
+        8, 32,
+        id(font_small),
+        white,
+        "WiFi"
+      );
+
+      it.print(
+        120, 32,
+        id(font_small),
+        wifi_ok ? green : red,
+        TextAlign::TOP_RIGHT,
+        wifi_ok ? "ONLINE" : "OFFLINE"
+      );
+
+      // RS485-status
+      bool rs485_ok =
+        id(rs485_received) &&
+        (uint32_t)(millis() - id(last_rs485_response)) < 10000;
+
+      it.print(
+        8, 55,
+        id(font_small),
+        white,
+        "RS485"
+      );
+
+      it.print(
+        120, 55,
+        id(font_small),
+        rs485_ok ? green : red,
+        TextAlign::TOP_RIGHT,
+        rs485_ok ? "ACTIEF" : "INACTIEF"
+      );
+
+      // Modbus-verzoeken
+      it.line(5, 80, 123, 80, gray);
+
+      it.print(
+        64, 84,
+        id(font_small),
+        white,
+        TextAlign::TOP_CENTER,
+        "MODBUS VERZOEKEN"
+      );
+
+      it.printf(
+        64, 101,
+        id(font_large),
+        green,
+        TextAlign::TOP_CENTER,
+        "%lu",
+        (unsigned long) id(modbus_requests)
+      );
